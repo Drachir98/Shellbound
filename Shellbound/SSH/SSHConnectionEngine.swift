@@ -116,11 +116,6 @@ final class SSHConnectionEngine: @unchecked Sendable {
             }
         )
 
-        let clientConfig = SSHClientConfiguration(
-            userAuthDelegate: userAuthDelegate,
-            serverAuthDelegate: serverAuthDelegate
-        )
-
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         tcpOptions.connectionTimeout = max(5, profile.connectTimeoutSeconds)
@@ -134,35 +129,45 @@ final class SSHConnectionEngine: @unchecked Sendable {
             .connectTimeout(.seconds(Int64(max(5, profile.connectTimeoutSeconds))))
             .tcpOptions(tcpOptions)
             .channelInitializer { [weak self] channel in
-                let handler = NIOSSHHandler(
-                    role: .client(clientConfig),
-                    allocator: channel.allocator,
-                    inboundChildChannelInitializer: nil
-                )
+                channel.eventLoop.makeCompletedFuture {
+                    let clientConfig = SSHClientConfiguration(
+                        userAuthDelegate: userAuthDelegate,
+                        serverAuthDelegate: serverAuthDelegate
+                    )
+                    let handler = NIOSSHHandler(
+                        role: .client(clientConfig),
+                        allocator: channel.allocator,
+                        inboundChildChannelInitializer: nil
+                    )
 
-                let errorHandler = SSHParentErrorHandler(
-                    onError: { error in
-                        self?.lock.withLock {
-                            if self?.parentError == nil {
-                                self?.parentError = error
+                    guard let engine = self else {
+                        throw SSHError.connectionFailed("Connection engine was deallocated before handshake.")
+                    }
+                    let errorHandler = SSHParentErrorHandler(
+                        onError: { [weak engine] error in
+                            engine?.lock.withLock {
+                                if engine?.parentError == nil {
+                                    engine?.parentError = error
+                                }
+                            }
+                        },
+                        onInactive: { [weak engine] in
+                            guard let engine else { return }
+                            let intentional = engine.lock.withLock { engine.isIntentionalDisconnect }
+                            let resolvedError = engine.resolveRecordedError()
+                            engine.lock.withLock {
+                                engine.parentChannel = nil
+                                engine.ptyChannel = nil
+                            }
+                            if !intentional {
+                                callbacks.onTransportDisconnected(resolvedError)
                             }
                         }
-                    },
-                    onInactive: {
-                        guard let self else { return }
-                        let intentional = self.lock.withLock { self.isIntentionalDisconnect }
-                        let resolvedError = self.resolveRecordedError()
-                        self.lock.withLock {
-                            self.parentChannel = nil
-                            self.ptyChannel = nil
-                        }
-                        if !intentional {
-                            callbacks.onTransportDisconnected(resolvedError)
-                        }
-                    }
-                )
+                    )
 
-                return channel.pipeline.addHandlers([handler, errorHandler])
+                    try channel.pipeline.syncOperations.addHandler(handler)
+                    try channel.pipeline.syncOperations.addHandler(errorHandler)
+                }
             }
 
         let channel: Channel

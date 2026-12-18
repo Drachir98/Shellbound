@@ -116,24 +116,4 @@ final class HardwareKeyboardTerminalView: TerminalView {
             super.pressesBegan(remaining, with: event)
         }
     }
-
-    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        var remaining = Set<UIPress>()
-        for press in presses {
-            if let key = press.key,
-               activeSettings.customKeybindings.contains(where: { $0.matches(key: key) }) {
-                continue
-            }
-            if !activeSettings.backspaceSendsDEL,
-               let key = press.key,
-               key.keyCode == .keyboardDeleteOrBackspace,
-               key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty {
-                continue
-            }
-            remaining.insert(press)
-        }
-        if !remaining.isEmpty {
-            super.pressesEnded(remaining, with: event)
-        }
-    }
 }
