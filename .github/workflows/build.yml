@@ -1,0 +1,69 @@
+name: Build Shellbound iPadOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipad-ipa:
+    name: Build Unsigned iPadOS IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest available Xcode
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode*.app
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Shellbound.xcodeproj
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve Swift Package Manager dependencies
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Shellbound.xcodeproj \
+            -scheme Shellbound
+
+      - name: Build Shellbound for iPadOS (arm64, unsigned)
+        run: |
+          xcodebuild clean build \
+            -project Shellbound.xcodeproj \
+            -scheme Shellbound \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Package unsigned .ipa for sideloading
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/Shellbound.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -r -9 ../Shellbound-unsigned.ipa Payload
+          ls -lh ../Shellbound-unsigned.ipa
+
+      - name: Upload Shellbound-unsigned.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shellbound-iPadOS-IPA
+          path: build/Shellbound-unsigned.ipa
+          retention-days: 30
