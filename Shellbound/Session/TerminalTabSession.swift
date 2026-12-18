@@ -437,6 +437,17 @@ private final class TerminalViewDelegateProxy: TerminalViewDelegate {
 
     func scrolled(source: TerminalView, position: Double) {}
 
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        guard let url = URL(string: link),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return
+        }
+        Task { @MainActor in
+            UIApplication.shared.open(url)
+        }
+    }
+
     func clipboardCopy(source: TerminalView, content: Data) {
         Task { @MainActor [weak self] in
             self?.session?.handleClipboardCopy(content)

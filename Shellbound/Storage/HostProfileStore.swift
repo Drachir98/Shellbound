@@ -103,7 +103,7 @@ final class HostProfileStore: ObservableObject {
     private func saveProfiles() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateDecodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(profiles) {
             try? data.write(to: profilesURL, options: .atomic)
         }
@@ -112,7 +112,7 @@ final class HostProfileStore: ObservableObject {
     private func saveKeys() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateDecodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .iso8601
         if let data = try? encoder.encode(sshKeys) {
             try? data.write(to: keysURL, options: .atomic)
         }

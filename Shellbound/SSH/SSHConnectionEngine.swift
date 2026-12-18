@@ -47,7 +47,6 @@ final class SSHConnectionEngine: @unchecked Sendable {
 
     private var parentChannel: Channel?
     private var ptyChannel: Channel?
-    private var sshHandler: NIOSSHHandler?
     private var recordedHostKeyError: Error?
     private var authExhausted = false
     private var parentError: Error?
@@ -117,7 +116,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
             }
         )
 
-        let clientConfig = NIOSSHClientConfiguration(
+        let clientConfig = SSHClientConfiguration(
             userAuthDelegate: userAuthDelegate,
             serverAuthDelegate: serverAuthDelegate
         )
@@ -156,7 +155,6 @@ final class SSHConnectionEngine: @unchecked Sendable {
                         self.lock.withLock {
                             self.parentChannel = nil
                             self.ptyChannel = nil
-                            self.sshHandler = nil
                         }
                         if !intentional {
                             callbacks.onTransportDisconnected(resolvedError)
@@ -174,17 +172,8 @@ final class SSHConnectionEngine: @unchecked Sendable {
             throw SSHError.connectionFailed(error.localizedDescription)
         }
 
-        let handler: NIOSSHHandler
-        do {
-            handler = try await channel.pipeline.handler(type: NIOSSHHandler.self).get()
-        } catch {
-            try? await channel.close().get()
-            throw SSHError.connectionFailed("Failed to initialize NIOSSHHandler.")
-        }
-
         lock.withLock {
             self.parentChannel = channel
-            self.sshHandler = handler
         }
 
         do {
@@ -206,13 +195,21 @@ final class SSHConnectionEngine: @unchecked Sendable {
         launchCommand: String?,
         callbacks: SSHConnectionCallbacks
     ) async throws {
-        let (parent, handler) = lock.withLock { (parentChannel, sshHandler) }
-        guard let parent, parent.isActive, let handler else {
+        let parent = lock.withLock { parentChannel }
+        guard let parent, parent.isActive else {
             throw SSHError.notConnected
         }
 
         let childChannel: Channel = try await withCheckedThrowingContinuation { continuation in
             parent.eventLoop.execute {
+                let handler: NIOSSHHandler
+                do {
+                    handler = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                } catch {
+                    continuation.resume(throwing: SSHError.channelCreationFailed("SSH handler unavailable: \(error.localizedDescription)"))
+                    return
+                }
+
                 let promise = parent.eventLoop.makePromise(of: Channel.self)
                 handler.createChannel(promise, channelType: .session) { child, channelType in
                     guard channelType == .session else {
@@ -326,13 +323,21 @@ final class SSHConnectionEngine: @unchecked Sendable {
     /// Executes a short non-interactive command over a separate multiplexed SSH `.session` channel
     /// (e.g., `tmux list-sessions`) without disturbing the interactive PTY.
     func executeCommand(_ command: String) async throws -> SSHExecResult {
-        let (parent, handler) = lock.withLock { (parentChannel, sshHandler) }
-        guard let parent, parent.isActive, let handler else {
+        let parent = lock.withLock { parentChannel }
+        guard let parent, parent.isActive else {
             throw SSHError.notConnected
         }
 
         return try await withCheckedThrowingContinuation { continuation in
             parent.eventLoop.execute {
+                let handler: NIOSSHHandler
+                do {
+                    handler = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
+                } catch {
+                    continuation.resume(throwing: SSHError.remoteCommandFailed("SSH handler unavailable: \(error.localizedDescription)"))
+                    return
+                }
+
                 let resultPromise = parent.eventLoop.makePromise(of: SSHExecResult.self)
                 let channelPromise = parent.eventLoop.makePromise(of: Channel.self)
 
@@ -374,7 +379,6 @@ final class SSHConnectionEngine: @unchecked Sendable {
             let oldParent = parentChannel
             ptyChannel = nil
             parentChannel = nil
-            sshHandler = nil
             return (oldPTY, oldParent)
         }
 
