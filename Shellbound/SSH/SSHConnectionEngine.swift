@@ -1,3 +1,4 @@
+
 import Foundation
 import Network
 import NIOCore
@@ -76,9 +77,11 @@ final class SSHConnectionEngine: @unchecked Sendable {
         guard !host.isEmpty else {
             throw SSHError.invalidEndpoint("Hostname or IP address is empty.")
         }
+
         guard (1...65535).contains(profile.port) else {
             throw SSHError.invalidEndpoint("Port \(profile.port) is out of range (1–65535).")
         }
+
         let username = profile.username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !username.isEmpty else {
             throw SSHError.invalidEndpoint("Username is empty.")
@@ -119,6 +122,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
         tcpOptions.connectionTimeout = max(5, profile.connectTimeoutSeconds)
+
         if keepaliveIntervalSeconds > 0 {
             tcpOptions.enableKeepalive = true
             tcpOptions.keepaliveIdle = keepaliveIntervalSeconds
@@ -134,6 +138,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
                         userAuthDelegate: userAuthDelegate,
                         serverAuthDelegate: serverAuthDelegate
                     )
+
                     let handler = NIOSSHHandler(
                         role: .client(clientConfig),
                         allocator: channel.allocator,
@@ -143,6 +148,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
                     guard let engine = self else {
                         throw SSHError.connectionFailed("Connection engine was deallocated before handshake.")
                     }
+
                     let errorHandler = SSHParentErrorHandler(
                         onError: { [weak engine] error in
                             engine?.lock.withLock {
@@ -153,12 +159,18 @@ final class SSHConnectionEngine: @unchecked Sendable {
                         },
                         onInactive: { [weak engine] in
                             guard let engine else { return }
-                            let intentional = engine.lock.withLock { engine.isIntentionalDisconnect }
+
+                            let intentional = engine.lock.withLock {
+                                engine.isIntentionalDisconnect
+                            }
+
                             let resolvedError = engine.resolveRecordedError()
+
                             engine.lock.withLock {
                                 engine.parentChannel = nil
                                 engine.ptyChannel = nil
                             }
+
                             if !intentional {
                                 callbacks.onTransportDisconnected(resolvedError)
                             }
@@ -201,6 +213,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
         callbacks: SSHConnectionCallbacks
     ) async throws {
         let parent = lock.withLock { parentChannel }
+
         guard let parent, parent.isActive else {
             throw SSHError.notConnected
         }
@@ -208,6 +221,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
         let childChannel: Channel = try await withCheckedThrowingContinuation { continuation in
             parent.eventLoop.execute {
                 let handler: NIOSSHHandler
+
                 do {
                     handler = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
                 } catch {
@@ -216,12 +230,14 @@ final class SSHConnectionEngine: @unchecked Sendable {
                 }
 
                 let promise = parent.eventLoop.makePromise(of: Channel.self)
+
                 handler.createChannel(promise, channelType: .session) { child, channelType in
                     guard channelType == .session else {
                         return child.eventLoop.makeFailedFuture(
                             SSHError.channelCreationFailed("Unexpected channel type.")
                         )
                     }
+
                     let ptyHandler = SSHPTYChannelHandler(
                         cols: cols,
                         rows: rows,
@@ -230,7 +246,11 @@ final class SSHConnectionEngine: @unchecked Sendable {
                         onOutput: callbacks.onTerminalOutput,
                         onExit: { [weak self] exitCode in
                             guard let self else { return }
-                            let switching = self.lock.withLock { self.isSwitchingPTY }
+
+                            let switching = self.lock.withLock {
+                                self.isSwitchingPTY
+                            }
+
                             if !switching {
                                 callbacks.onPTYClosed(exitCode)
                             }
@@ -243,6 +263,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
                             }
                         }
                     )
+
                     return child.pipeline.addHandler(ptyHandler)
                 }
 
@@ -296,6 +317,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
     /// Sends raw terminal input bytes to the remote PTY stdin.
     func sendInput(_ bytes: [UInt8]) {
         guard !bytes.isEmpty else { return }
+
         let channel = lock.withLock { ptyChannel }
         guard let channel, channel.isActive else { return }
 
@@ -313,6 +335,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
 
         let safeCols = max(20, cols)
         let safeRows = max(5, rows)
+
         let event = SSHChannelRequestEvent.WindowChangeRequest(
             terminalCharacterWidth: safeCols,
             terminalRowHeight: safeRows,
@@ -329,6 +352,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
     /// (e.g., `tmux list-sessions`) without disturbing the interactive PTY.
     func executeCommand(_ command: String) async throws -> SSHExecResult {
         let parent = lock.withLock { parentChannel }
+
         guard let parent, parent.isActive else {
             throw SSHError.notConnected
         }
@@ -336,6 +360,7 @@ final class SSHConnectionEngine: @unchecked Sendable {
         return try await withCheckedThrowingContinuation { continuation in
             parent.eventLoop.execute {
                 let handler: NIOSSHHandler
+
                 do {
                     handler = try parent.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
                 } catch {
@@ -352,10 +377,12 @@ final class SSHConnectionEngine: @unchecked Sendable {
                             SSHError.channelCreationFailed("Unexpected exec channel type.")
                         )
                     }
+
                     let execHandler = SSHExecChannelHandler(
                         command: command,
                         completionPromise: resultPromise
                     )
+
                     return child.pipeline.addHandler(execHandler)
                 }
 
@@ -380,16 +407,20 @@ final class SSHConnectionEngine: @unchecked Sendable {
     func disconnect() async {
         let (pty, parent) = lock.withLock { () -> (Channel?, Channel?) in
             isIntentionalDisconnect = true
+
             let oldPTY = ptyChannel
             let oldParent = parentChannel
+
             ptyChannel = nil
             parentChannel = nil
+
             return (oldPTY, oldParent)
         }
 
         if let pty, pty.isActive {
             try? await pty.close().get()
         }
+
         if let parent, parent.isActive {
             try? await parent.close().get()
         }
@@ -400,10 +431,13 @@ final class SSHConnectionEngine: @unchecked Sendable {
             if let hostKeyError = recordedHostKeyError {
                 return hostKeyError
             }
+
             if authExhausted {
                 return SSHError.authenticationFailed
             }
+
             return parentError
         }
     }
 }
+
